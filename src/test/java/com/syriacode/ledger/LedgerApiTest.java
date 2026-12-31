@@ -3,6 +3,7 @@ package com.syriacode.ledger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -117,5 +118,66 @@ class LedgerApiTest {
         http.perform(get("/nowhere"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("not found"));
+    }
+
+    private long externalId() {
+        return sql.queryForObject("select id from accounts where name = 'external'", Long.class);
+    }
+
+    private ResultActions pay(String key, long from, long to, String amount) throws Exception {
+        return http.perform(post("/transfers")
+                .header("Idempotency-Key", key)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"from\": " + from + ", \"to\": " + to + ", \"amount\": " + amount + "}"));
+    }
+
+    @Test
+    void aTransferIs201AndItsRetryIs200() throws Exception {
+        long grace = ledger.createAccount("grace").getId();
+
+        pay("api-retry", externalId(), grace, "2500")
+                .andExpect(status().isCreated())
+                .andExpect(header().doesNotExist("Idempotent-Replayed"))
+                .andExpect(jsonPath("$.to").value(grace))
+                .andExpect(jsonPath("$.amount").value(2500))
+                .andExpect(jsonPath("$.replayed").value(false));
+
+        pay("api-retry", externalId(), grace, "2500")
+                .andExpect(status().isOk())
+                .andExpect(header().string("Idempotent-Replayed", "true"))
+                .andExpect(jsonPath("$.replayed").value(true));
+
+        assertThat(ledger.balance(grace)).isEqualTo(2500);
+    }
+
+    @Test
+    void anOverdraftIsAConflict() throws Exception {
+        long heidi = ledger.createAccount("heidi").getId();
+        long ivan = ledger.createAccount("ivan").getId();
+
+        pay("api-overdraft", heidi, ivan, "1")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("insufficient funds"));
+    }
+
+    @Test
+    void aReusedKeyIsUnprocessable() throws Exception {
+        long judy = ledger.createAccount("judy").getId();
+        pay("api-reused", externalId(), judy, "2500").andExpect(status().isCreated());
+
+        pay("api-reused", externalId(), judy, "9000")
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.error").value("idempotency key was already used for a different request"));
+    }
+
+    @Test
+    void aFractionOfACentIsABadRequest() throws Exception {
+        long mallory = ledger.createAccount("mallory").getId();
+
+        pay("api-fraction", externalId(), mallory, "25.9")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("invalid JSON"));
+
+        assertThat(ledger.balance(mallory)).isZero();
     }
 }
