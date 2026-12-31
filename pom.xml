@@ -40,7 +40,18 @@
             <scope>runtime</scope>
         </dependency>
 
-        <!-- Tests: a real, throwaway Postgres in Docker -->
+        <!-- Audit log: MongoDB -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-mongodb</artifactId>
+        </dependency>
+
+        <!-- Tests: a real, throwaway Postgres and MongoDB in Docker -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-mongodb</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-testcontainers</artifactId>

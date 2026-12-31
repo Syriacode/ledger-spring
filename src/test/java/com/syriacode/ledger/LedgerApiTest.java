@@ -1,11 +1,14 @@
 package com.syriacode.ledger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.entry;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +34,9 @@ class LedgerApiTest {
 
     @Autowired
     JdbcTemplate sql;
+
+    @Autowired
+    AuditRepository audit;
 
     private ResultActions createAccount(String json) throws Exception {
         return http.perform(post("/accounts").contentType(MediaType.APPLICATION_JSON).content(json));
@@ -179,5 +185,52 @@ class LedgerApiTest {
                 .andExpect(jsonPath("$.error").value("invalid JSON"));
 
         assertThat(ledger.balance(mallory)).isZero();
+    }
+
+    @Test
+    void everyRequestIsAuditedAlsoTheRefusedOne() throws Exception {
+        long niaj = ledger.createAccount("niaj").getId();
+
+        pay("audit-three", externalId(), niaj, "2500").andExpect(status().isCreated());
+        pay("audit-three", externalId(), niaj, "2500").andExpect(status().isOk());
+        pay("audit-three", externalId(), niaj, "9000").andExpect(status().isUnprocessableContent());
+
+        List<AuditEvent> events = audit.findByIdempotencyKeyOrderByAt("audit-three");
+        assertThat(events).extracting(AuditEvent::status).containsExactly(201, 200, 422);
+        assertThat(events).extracting(AuditEvent::method).containsOnly("POST");
+        assertThat(events).extracting(AuditEvent::path).containsOnly("/transfers");
+        assertThat(((Number) events.get(2).request().get("amount")).longValue()).isEqualTo(9000);
+    }
+
+    @Test
+    void aBrokenBodyIsAuditedAsText() throws Exception {
+        http.perform(post("/transfers")
+                        .header("Idempotency-Key", "audit-broken")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{not json"))
+                .andExpect(status().isBadRequest());
+
+        assertThat(audit.findByIdempotencyKeyOrderByAt("audit-broken"))
+                .singleElement()
+                .satisfies(event -> {
+                    assertThat(event.status()).isEqualTo(400);
+                    assertThat(event.request()).containsExactly(entry("unreadable", "{not json"));
+                });
+    }
+
+    @Test
+    void aFieldNameWithADotCannotAvoidTheAuditLog() throws Exception {
+        long olivia = ledger.createAccount("olivia").getId();
+        String body = "{\"from\": " + externalId() + ", \"to\": " + olivia + ", \"amount\": 5, \"a.b\": 1}";
+
+        http.perform(post("/transfers")
+                        .header("Idempotency-Key", "audit-dot")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated());
+
+        assertThat(audit.findByIdempotencyKeyOrderByAt("audit-dot"))
+                .singleElement()
+                .satisfies(event -> assertThat(event.status()).isEqualTo(201));
     }
 }

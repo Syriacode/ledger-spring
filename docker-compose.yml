@@ -16,5 +16,20 @@ services:
       timeout: 3s
       retries: 10
 
+  mongo:
+    image: mongo:8
+    command: ["--wiredTigerCacheSizeGB", "0.25"] # MongoDB's own cache, kept well below mem_limit
+    ports:
+      - "127.0.0.1:27018:27017"
+    volumes:
+      - mongodata:/data/db
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
 volumes:
   ledgerdata:
+  mongodata:
